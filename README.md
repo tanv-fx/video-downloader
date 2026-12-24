@@ -18,6 +18,8 @@
 - **Max quality**: the sharpest version a site has, up to 4K and 8K.
 - **Audio**: FLAC, MP3 320 kbps, or Original M4A (the site's own audio, untouched), with cover art and track names.
 - **Photos**: Instagram posts and carousels, Pinterest pins and boards, X and Reddit images, at original resolution.
+- **Only a part**: type a start and end time and save exactly that piece, cut to the frame.
+- **Project folders**: send files straight into the folder you are editing from.
 - Paste several links at once, save whole playlists and boards, grab thumbnails and subtitles, and reach private posts through the browser you are already logged in to.
 
 ## Install

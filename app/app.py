@@ -1,456 +1,300 @@
 #!/usr/bin/env python3
-"""Video Downloader — YouTube, Facebook, Instagram, Pinterest, TikTok, X and more.
+"""Video Downloader: YouTube, Facebook, Instagram, Pinterest, TikTok, X and more.
 Runs a local web app on http://127.0.0.1:8765 (only your computer can open it).
+The downloading itself happens in engine.py, one process per link.
 """
 import json
 import os
-import platform
+import queue
+import re
 import shutil
+import signal
+import ssl
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import yt_dlp
+from core import APP_DIR, APP_VERSION, DOWNLOAD_DIR, IS_MAC, IS_WIN, SUPPORT, find_ffmpeg, platform_of
 
-APP_VERSION = "1.2"
-APP_DIR = Path(__file__).resolve().parent
 PORT = int(os.environ.get("VD_PORT", "8765"))
-DOWNLOAD_DIR = Path(os.environ.get("VD_DIR", Path.home() / "Downloads" / "Video Downloader"))
-IS_WIN = platform.system() == "Windows"
+WEBSITE = "https://tanv-fx.github.io/"
+RELEASES = "https://api.github.com/repos/tanv-fx/video-downloader/releases/latest"
+AT_ONCE = 3        # more than this and sites start refusing
+KEEP = 60          # finished downloads remembered between launches
+FINISHED = ("done", "error", "cancelled", "ask")
+NO_WINDOW = {"creationflags": 0x08000000} if IS_WIN else {}
+LOCK = threading.RLock()
+JOBS, PROCS, WAITING = {}, {}, queue.Queue()
+WINDOW = None
+UPDATE = None
+REFRESHING = False   # the download engine is being updated
 
-# Make the venv's bin (deno lives there) visible to yt-dlp
-_bin = Path(sys.executable).parent
-os.environ["PATH"] = str(_bin) + os.pathsep + os.environ.get("PATH", "")
 
-
-def find_ffmpeg():
-    """Return a directory containing a binary named ffmpeg / ffmpeg.exe."""
-    name = "ffmpeg.exe" if IS_WIN else "ffmpeg"
-    system = shutil.which("ffmpeg")
-    if system:
-        return str(Path(system).parent)
+# ---- things remembered between launches ----
+def load(name, empty):
     try:
-        import imageio_ffmpeg
-        exe = Path(imageio_ffmpeg.get_ffmpeg_exe())
-    except Exception:
-        return None
-    if exe.name == name:
-        return str(exe.parent)
-    local = Path(os.environ.get("VD_SUPPORT") or APP_DIR) / ".bin"
+        data = json.loads((SUPPORT / name).read_text(encoding="utf-8"))
+        return data if isinstance(data, type(empty)) else empty
+    except (OSError, ValueError):
+        return empty
+
+
+def save(name, data):
     try:
-        local.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return None
-    target = local / name
-    if not target.exists() or target.stat().st_size != exe.stat().st_size:
-        shutil.copy2(exe, target)
-        if not IS_WIN:
-            target.chmod(0o755)
-    return str(local)
+        SUPPORT.mkdir(parents=True, exist_ok=True)
+        tmp = SUPPORT / (name + ".new")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(SUPPORT / name)
+    except OSError as e:
+        print("save:", e)
 
 
-FFMPEG_DIR = find_ffmpeg()
-JOBS = {}
-JOBS_LOCK = threading.Lock()
+SETTINGS = {"prefs": {}, "folder": None, "recent": [], **load("settings.json", {})}
 
 
-def platform_of(url):
-    u = url.lower()
-    for key, label in (("youtu", "YouTube"), ("facebook", "Facebook"), ("fb.watch", "Facebook"),
-                       ("instagram", "Instagram"), ("pinterest", "Pinterest"), ("pin.it", "Pinterest"),
-                       ("tiktok", "TikTok"), ("twitter", "X"), ("x.com", "X"), ("vimeo", "Vimeo"),
-                       ("reddit", "Reddit"), ("linkedin", "LinkedIn")):
-        if key in u:
-            return label
-    return "Web"
+def save_history():
+    with LOCK:
+        jobs = sorted(JOBS.values(), key=lambda j: j["created"])[-KEEP:]
+        save("history.json", jobs)
 
 
-def build_format(mode, quality):
-    h = None if quality == "best" else int(quality)
-    cap = f"[height<={h}]" if h else ""
-    if mode == "audio":
-        return "ba/b"
-    if mode == "max":
-        return f"bv*{cap}+ba/b{cap}/bv*+ba/b"
-    # "edit": H.264 + AAC MP4 that opens cleanly in Premiere Pro / After Effects / CapCut
-    return (f"bv*[vcodec^=avc]{cap}+ba[acodec^=mp4a]/"
-            f"bv*[vcodec^=avc]{cap}+ba/"
-            f"b[vcodec^=avc]{cap}/"
-            f"bv*{cap}+ba/b{cap}/bv*+ba/b")
+def load_history():
+    for j in load("history.json", []):
+        if j.get("status") not in FINISHED:
+            j.update(status="error", error="The app was closed before this finished.", speed=None, eta=None, item="")
+        JOBS[j["id"]] = j
+    # leftovers of downloads that can't be continued any more
+    keep = {j["id"] for j in JOBS.values() if j["status"] == "error"}
+    homes = [DOWNLOAD_DIR, *(DOWNLOAD_DIR.iterdir() if DOWNLOAD_DIR.is_dir() else []), *map(Path, SETTINGS["recent"])]
+    for home in homes:
+        for tmp in home.glob(".vd-*") if home.is_dir() else []:
+            if tmp.is_dir() and re.fullmatch(r"\.vd-[0-9a-f]{10}", tmp.name) and tmp.name[4:] not in keep:
+                shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ---- folders ----
+def folder_for(site):
+    """A folder the person chose gets the files directly; the app's own folder is sorted by site."""
+    return Path(SETTINGS["folder"]) if SETTINGS["folder"] else DOWNLOAD_DIR / site
+
+
+def pick_folder():
+    start = SETTINGS["folder"] or str(DOWNLOAD_DIR)
+    if WINDOW:
+        import webview
+        kind = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+        got = WINDOW.create_file_dialog(kind, directory=start)
+        return (got[0] if isinstance(got, (list, tuple)) else got) if got else None
+    code = ("import sys, tkinter as t; from tkinter import filedialog as f; r = t.Tk(); r.withdraw(); "
+            "r.attributes('-topmost', True); "
+            "sys.stdout.buffer.write((f.askdirectory(parent=r, initialdir=sys.argv[1], title='Save to') or '').encode())")
+    r = subprocess.run([sys.executable, "-c", code, start], capture_output=True, **NO_WINDOW)
+    if r.returncode:
+        raise OSError(r.stderr.decode(errors="replace")[-300:])
+    return r.stdout.decode().strip() or None
+
+
+def set_folder(path):
+    path = str(Path(path)) if path and Path(path) != DOWNLOAD_DIR else None
+    SETTINGS["folder"] = path
+    if path:
+        SETTINGS["recent"] = [path, *(p for p in SETTINGS["recent"] if p != path)][:4]
+    save("settings.json", SETTINGS)
+
+
+# ---- downloads ----
 def update(job_id, **kw):
-    with JOBS_LOCK:
-        JOBS[job_id].update(kw)
+    with LOCK:
+        if job_id in JOBS:
+            JOBS[job_id].update(kw)
 
 
-NO_VIDEO = ("no video", "there is no video", "unsupported url", "no media", "does not contain any video",
-            "no formats", "requested format is not available", "not a video")
-
-
-def is_photo_first(url):
-    """Links that are usually photos (or mixed photo+video posts) go to gallery-dl first."""
-    u = url.lower()
-    if "instagram.com" in u:
-        return not any(k in u for k in ("/reel/", "/reels/", "/tv/"))
-    if "pinterest." in u or "pin.it" in u:
-        return "/pin/" not in u and "pin.it" not in u   # boards and profiles; single pins try video first
-    return u.split("?")[0].endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".heic"))
-
-
-IS_MAC = platform.system() == "Darwin"
-LOGIN_WORDS = ("login", "log in", "logged in", "sign in", "private", "cookies", "members-only", "members only",
-               "age-restricted", "confirm your age", "inappropriate", "not a bot", "checkpoint", "401",
-               "authorization", "authentication", "requires account", "registered users")
-
-FIXES = [
-    # (words that identify the problem, what the person should do)
-    (("dpapi", "app-bound", "appbound"),
-     "Windows does not let other apps read Chrome or Edge logins. Choose \"Use my Firefox login\" instead, "
-     "and log in to the site in Firefox first."),
-    (("could not copy chrome cookie", "could not copy", "database is locked", "failed to decrypt",
-      "keychain", "safe storage", "secretstorage", "cookies database", "failed to load cookies"),
-     "The app couldn't read your browser login. Close that browser completely and try again. On a Mac, "
-     "click Always Allow when it asks for Keychain access. If it still fails, choose another browser."),
-    (("binarycookies", "operation not permitted"),
-     "Reading Safari logins needs permission. Open System Settings, Privacy & Security, Full Disk Access, "
-     "and turn on Video Downloader. Or choose \"Use my Chrome login\" instead."),
-    (("login required", "login_required", "logged-in", "requires login", "need to log in", "you need to log in"),
-     None),
-    (("drm",),
-     "This video is copy-protected (DRM), like Netflix, Spotify or Apple Music. It can't be downloaded."),
-    (("available in your country", "in your country", "geo restrict", "geo-restrict", "not available from your location",
-      "blocked it in your country", "georestricted"),
-     "This is blocked in your country. A VPN set to another country may work."),
-    (("live event will begin", "premieres in", "is live", "live stream", "this live event"),
-     "This is a live stream or premiere that hasn't finished. Try again after it ends."),
-    (("429", "too many requests", "rate-limit", "rate limit", "ratelimit", "try again later"),
-     "The site is limiting downloads for now. Wait 10 to 15 minutes, then try again with fewer links at once."),
-    (("no space left", "disk full", "errno 28"),
-     "Your disk is full. Free up some space, then try again."),
-    (("getaddrinfo", "name or service not known", "nodename nor servname", "temporary failure in name",
-      "timed out", "connection reset", "connection refused", "no route to host", "network is unreachable",
-      "connectionerror", "connection aborted", "remote end closed"),
-     "The internet connection dropped or is blocked. Check that you're online, then try again."),
-    (("ffmpeg", "ffprobe"),
-     "A helper the app needs is missing. Close the app and open it again so it can repair itself."),
-    (("http error 404", "404: not found", "does not exist", "page not found"),
-     "That page doesn't exist. Open the link in your browser to check it, then copy it again."),
-    (("requested format is not available", "format is not available"),
-     "That quality isn't offered for this video. Choose \"Best available\" and try again."),
-    (("403", "forbidden"),
-     "The site refused the download. Wait a few minutes and try again, the app updates itself each day and "
-     "that often fixes it. If it keeps happening, choose a browser login and try again."),
-    (("unsupported url", "no video", "no media", "no formats", "nothing to save", "no photos or videos",
-      "not a video", "no suitable"),
-     "Nothing to save was found at that link. Check that it opens a video, photo or song in your browser. "
-     "If the post is private, choose a browser login."),
-]
-
-
-def clean_error(msg):
-    """Turn an engine error into one plain instruction the person can act on."""
-    import re
-    raw = str(msg).replace("\x1b[0;31mERROR:\x1b[0m ", "").replace("ERROR: ", "").strip()
-    raw = re.sub(r"\x1b\[[0-9;]*m", "", raw)
-    detail = re.sub(r"\s*\(caused by .*\)$", "", re.sub(r"^\[[\w:.-]+\] [^:]{1,80}: ", "", raw))
-    low = raw.lower()
-    browser = "Chrome" if IS_MAC else "Firefox"
-    login_fix = ("This needs you to be logged in. Log in to the site in your browser, choose "
-                 f"\"Use my {browser} login\" here, and download again.")
-    for words, fix in FIXES:
-        if any(w in low for w in words):
-            return fix or login_fix
-    if any(w in low for w in LOGIN_WORDS):
-        return login_fix
-    detail = detail[:300].rstrip(" .") + "."
-    return detail + " If this keeps happening, close and reopen the app, it updates itself."
-
-
-def run_gallery(job_id, url, opts, out_dir):
-    """Photos and photo posts via gallery-dl. Returns the list of saved files; raises on failure."""
-    update(job_id, status="starting", mode="photo", label="Photos")
-    cmd = [sys.executable, "-m", "gallery_dl", "-D", str(out_dir), "--no-part",
-           "-o", "output.mode=pipe", "-o", "output.progress=false"]
-    if not opts.get("playlist"):
-        cmd += ["--range", "1-60"]
-    browser = opts.get("cookies")
-    if browser and browser != "none":
-        cmd += ["--cookies-from-browser", browser]
-    cmd.append(url)
-    env = dict(os.environ)
-    if FFMPEG_DIR:
-        env["PATH"] = FFMPEG_DIR + os.pathsep + env.get("PATH", "")
-    env["PYTHONIOENCODING"] = "utf-8"
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            encoding="utf-8", errors="replace", env=env)
-    errs = []
-
-    def read_err():
-        for line in proc.stderr:
-            line = line.strip()
-            if line:
-                errs.append(line)
-    t = threading.Thread(target=read_err, daemon=True)
-    t.start()
-    files = []
-    for line in proc.stdout:
-        line = line.strip()
-        if not line:
-            continue
-        path = line[2:] if line.startswith("# ") else line
-        if os.path.sep in path or "/" in path:
-            files.append(path)
-            n = len(files)
-            update(job_id, status="downloading", percent=None, item="",
-                   title=f"{n} file{'s' if n != 1 else ''} from {JOBS[job_id]['platform']}")
-    proc.wait()
-    t.join(timeout=2)
-    if not files:
-        bad = [e for e in errs if "[error]" in e.lower() or "error" in e.lower()] or errs
-        raise RuntimeError(re_strip(bad[-1]) if bad else "No photos or videos were found at that link.")
-    return files
-
-
-def re_strip(line):
-    import re
-    return re.sub(r"^\[[^\]]*\]\[[^\]]*\]\s*", "", line)
-
-
-class TailLogger:
-    """Keeps yt-dlp's debug output in memory; printed to the log only when a download fails."""
-    def __init__(self):
-        self.lines = []
-
-    def _add(self, m):
-        self.lines.append(str(m)[:600])
-        del self.lines[:-120]
-
-    def debug(self, m):
-        self._add(m)
-
-    def info(self, m):
-        self._add(m)
-
-    def warning(self, m):
-        self._add("WARNING: " + str(m))
-
-    def error(self, m):
-        self._add("ERROR: " + str(m))
-
-    def dump(self, url):
-        print(f"----- yt-dlp debug for {url} -----")
-        for line in self.lines:
-            print(line)
-        print("----- end -----", flush=True)
-
-
-YT_RETRY_CLIENTS = [None, ["default", "web_safari"], ["tv", "web_embedded"]]
-
-
-def run_ytdlp(job_id, url, opts, out_dir):
-    def hook(d):
-        info = d.get("info_dict") or {}
-        idx = info.get("playlist_index")
-        total = info.get("n_entries") or info.get("playlist_count")
-        item = f"{idx} of {total}" if idx and total else ""
-        if d["status"] == "downloading":
-            done = d.get("downloaded_bytes") or 0
-            tot = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-            update(job_id, status="downloading",
-                   title=info.get("title") or JOBS[job_id]["title"],
-                   percent=round(done * 100 / tot, 1) if tot else None,
-                   speed=d.get("speed"), eta=d.get("eta"), item=item)
-        elif d["status"] == "finished":
-            update(job_id, status="processing", percent=100, item=item)
-
-    def pp_hook(d):
-        if d["status"] == "started":
-            update(job_id, status="processing")
-
-    mode = opts.get("mode", "edit")
-    quality = opts.get("quality", "best")
-    keep_thumb = bool(opts.get("thumbnail"))
-    ydl_opts = {
-        "format": (("ba[ext=m4a]/ba[acodec^=mp4a]/ba[ext=mp3]/ba/b" if quality == "best" else "ba/b")
-                   if mode == "audio" else build_format(mode, quality)),
-        "outtmpl": str(out_dir / "%(title).120B [%(id)s].%(ext)s"),
-        "noplaylist": not opts.get("playlist"),
-        "progress_hooks": [hook],
-        "postprocessor_hooks": [pp_hook],
-        "quiet": True,
-        "no_warnings": True,
-        "noprogress": True,
-        "windowsfilenames": True,
-        "retries": 10,
-        "fragment_retries": 10,
-        "concurrent_fragment_downloads": 4,
-        "overwrites": False,
-        "postprocessors": [],
-    }
-    if FFMPEG_DIR:
-        ydl_opts["ffmpeg_location"] = FFMPEG_DIR
-    pps = ydl_opts["postprocessors"]
-    if mode == "audio":
-        codec = quality if quality in ("flac", "mp3") else "best"
-        ex = {"key": "FFmpegExtractAudio", "preferredcodec": codec}
-        if codec == "mp3":
-            ex["preferredquality"] = "320"
-        pps.append(ex)
-        pps.append({"key": "FFmpegMetadata", "add_metadata": True})
-        ydl_opts["writethumbnail"] = True
-        pps.append({"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"})
-        pps.append({"key": "EmbedThumbnail", "already_have_thumbnail": keep_thumb})
-    else:
-        ydl_opts["merge_output_format"] = "mp4" if mode == "edit" else "mp4/mkv"
-        if mode == "edit":
-            pps.append({"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"})
-        if keep_thumb:
-            ydl_opts["writethumbnail"] = True
-            pps.append({"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"})
-    if opts.get("subtitles") and mode != "audio":
-        ydl_opts.update({"writesubtitles": True, "subtitleslangs": ["en.*", "bn.*"], "subtitlesformat": "srt/best"})
-        pps.append({"key": "FFmpegSubtitlesConvertor", "format": "srt"})
-    browser = opts.get("cookies")
-    if browser and browser != "none":
-        ydl_opts["cookiesfrombrowser"] = (browser,)
-
-    update(job_id, status="starting")
-    is_yt = any(k in url.lower() for k in ("youtube.com", "youtu.be"))
-    attempts = YT_RETRY_CLIENTS if is_yt else [None, None]
-    info = None
-    for n, clients in enumerate(attempts):
-        log = TailLogger()
-        o = dict(ydl_opts, logger=log, verbose=True, quiet=False, no_warnings=False)
-        if clients:
-            o["extractor_args"] = {"youtube": {"player_client": clients}}
-        try:
-            with yt_dlp.YoutubeDL(o) as ydl:
-                info = ydl.extract_info(url, download=False, process=False)
-                if info.get("_type", "video") == "video" and only_images(info):
-                    raise yt_dlp.utils.DownloadError("There is no video in this link, it is a photo.")
-                info = ydl.process_ie_result(info, download=True)
-            break
-        except Exception as e:  # noqa: BLE001
-            log.dump(url)
-            if "403" in str(e) and n + 1 < len(attempts):
-                print(f"403 on attempt {n + 1}, retrying with player_client={attempts[n + 1]}", flush=True)
-                update(job_id, status="starting", percent=0, speed=None, eta=None)
-                continue
-            raise
-    files = []
-
-    def collect(i):
-        if not i:
-            return
-        for e in i.get("entries") or []:
-            collect(e)
-        for r in i.get("requested_downloads") or []:
-            if r.get("filepath"):
-                files.append(r["filepath"])
-    collect(info)
-    update(job_id, title=(info or {}).get("title") or JOBS[job_id]["title"])
-    return files
-
-
-IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif", "avif", "heic", "bmp", "svg"}
-
-
-def only_images(info):
-    """True when everything yt-dlp found is a still image (so it would wrongly become an .mp4)."""
-    fmts = info.get("formats") or [info]
-    for f in fmts:
-        ext = (f.get("ext") or "").lower()
-        if not ext and f.get("url"):
-            ext = f["url"].split("?")[0].rsplit(".", 1)[-1].lower()
-        has_av = (f.get("vcodec") not in (None, "none")) or (f.get("acodec") not in (None, "none"))
-        if has_av or ext not in IMAGE_EXTS:
-            return False
-    return True
-
-
-AUDIO_LABEL = {"flac": "FLAC", "mp3": "MP3 320", "best": "Original M4A"}
-
-
-def run_job(job_id, opts):
-    job = JOBS[job_id]
-    url = job["url"]
-    out_dir = DOWNLOAD_DIR / job["platform"]
-    out_dir.mkdir(parents=True, exist_ok=True)
-    mode = opts.get("mode", "edit")
-    if mode == "audio":
-        update(job_id, label=AUDIO_LABEL.get(opts.get("quality"), "Audio"))
-        order = [run_ytdlp]
-    elif is_photo_first(url):
-        order = [run_gallery, run_ytdlp]
-    else:
-        order = [run_ytdlp, run_gallery]
-    first_err = None
-    for i, fn in enumerate(order):
-        try:
-            if i:
-                update(job_id, status="starting", percent=0, speed=None, eta=None, item="")
-            files = fn(job_id, url, opts, out_dir)
-            done_label = JOBS[job_id].get("label")
-            if fn is run_ytdlp and mode != "audio":
-                done_label = None
-                update(job_id, mode=mode, label=None)
-            n = len(files)
-            if fn is run_gallery:
-                if n == 1:
-                    kind = "Photo" if Path(files[0]).suffix.lower().lstrip(".") in IMAGE_EXTS else "Video"
-                    update(job_id, title=f"{kind} from {job['platform']}")
-                else:
-                    update(job_id, title=f"{n} files from {job['platform']}")
-            update(job_id, files=files, status="done", percent=100, speed=None, eta=None, item="",
-                   label=done_label, finished=time.time())
-            return
-        except Exception as e:  # noqa: BLE001
-            err = clean_error(e)
-            first_err = first_err or err
-            low = str(e).lower()
-            # move on to the other engine only when this one says there is nothing for it here
-            if i + 1 < len(order) and (fn is run_gallery or any(k in low for k in NO_VIDEO)):
-                continue
-            final = first_err if (i and (any(k in low for k in NO_VIDEO) or "unsupported" in low)) else err
-            update(job_id, status="error", error=final, speed=None, eta=None, item="")
-            return
-    update(job_id, status="error", error=first_err or "Nothing could be saved from that link.", speed=None, eta=None)
-
-
-def start_job(url, opts):
+def add_job(url, opts):
     job_id = uuid.uuid4().hex[:10]
-    with JOBS_LOCK:
-        JOBS[job_id] = {"id": job_id, "url": url, "platform": platform_of(url), "title": url,
-                        "status": "queued", "percent": 0, "speed": None, "eta": None, "item": "",
-                        "error": None, "files": [], "created": time.time(), "mode": opts.get("mode"), "label": None}
-    threading.Thread(target=run_job, args=(job_id, opts), daemon=True).start()
+    site = platform_of(url)
+    with LOCK:
+        JOBS[job_id] = {"id": job_id, "url": url, "platform": site, "title": url, "opts": opts, "out": str(folder_for(site)),
+                        "custom": bool(SETTINGS["folder"]), "created": time.time(), "files": []}
+        start(job_id)
     return job_id
 
 
+def start(job_id):
+    update(job_id, status="queued", percent=0, speed=None, eta=None, item="", error=None, note="", label=None, count=None,
+           mode=JOBS[job_id]["opts"].get("mode"))
+    WAITING.put(job_id)
+
+
+def temp_of(job):
+    return Path(job["out"]) / f".vd-{job['id']}"
+
+
+def worker():
+    while True:
+        job_id = WAITING.get()
+        with LOCK:
+            job = JOBS.get(job_id)
+            if not job or job["status"] != "queued":
+                continue   # cancelled while it was waiting
+            job["status"] = "starting"
+        try:
+            run_job(job_id, job)
+        except Exception as e:  # noqa: BLE001
+            print("job:", repr(e))
+            update(job_id, status="error", error="Something went wrong inside the app. Try again, or close and reopen the app.")
+        PROCS.pop(job_id, None)
+        if JOBS.get(job_id, {}).get("status") != "error":
+            shutil.rmtree(temp_of(job), ignore_errors=True)   # after an error, Try again continues from here
+        save_history()
+
+
+def run_job(job_id, job):
+    out = Path(job["out"])
+    try:
+        if job.get("custom") and not out.is_dir():
+            raise OSError
+        temp_of(job).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        update(job_id, status="error", error=f"The app can't save in {out}. If it's on another drive, connect it. "
+                                             "Or choose another folder under \"Save to\" and try again.")
+        return
+    if IS_WIN:
+        import ctypes
+        ctypes.windll.kernel32.SetFileAttributesW(str(temp_of(job)), 2)   # hidden
+    own_group = {"creationflags": 0x08000200} if IS_WIN else {"start_new_session": True}
+    proc = subprocess.Popen([sys.executable, "-u", str(APP_DIR / "engine.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            text=True, encoding="utf-8", errors="replace",
+                            env=dict(os.environ, PYTHONIOENCODING="utf-8"), **own_group)
+    with LOCK:
+        PROCS[job_id] = proc
+        gone = JOBS.get(job_id, {}).get("status") != "starting"
+    if gone:
+        stop(proc)
+    try:
+        proc.stdin.write(json.dumps({"url": job["url"], "opts": job["opts"], "platform": job["platform"],
+                                     "out": job["out"], "tmp": str(temp_of(job))}) + "\n")
+        proc.stdin.flush()
+    except OSError:
+        pass
+    for line in proc.stdout:
+        try:
+            change = json.loads(line)
+        except ValueError:
+            continue
+        with LOCK:
+            if JOBS.get(job_id, {}).get("status") in (None, "cancelled"):
+                break
+            if change.get("title", "") is None:
+                del change["title"]
+            JOBS[job_id].update(change)
+    proc.wait()
+    with LOCK:
+        now = JOBS.get(job_id, {}).get("status")
+        if now == "done":
+            JOBS[job_id]["finished"] = time.time()
+        elif now not in FINISHED and now:
+            update(job_id, status="error", error="The download stopped unexpectedly. Try again.", speed=None, eta=None, item="")
+
+
+def stop(proc):
+    try:
+        if IS_WIN:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, **NO_WINDOW)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def cancel(job_id):
+    with LOCK:
+        job = JOBS.get(job_id)
+        if not job or job["status"] in FINISHED:
+            return
+        job.update(status="cancelled", speed=None, eta=None, item="")
+        proc = PROCS.get(job_id)
+    if proc:
+        stop(proc)
+
+
+def retry(job_id, body):
+    with LOCK:
+        job = JOBS.get(job_id)
+        if not job or job["status"] not in ("error", "cancelled", "ask") or job_id in PROCS:
+            return
+        if body.get("cookies"):
+            job["opts"]["cookies"] = body["cookies"]   # errors often say "choose a browser login and try again"
+        if body.get("playlist"):
+            job["opts"]["playlist"] = True
+        folder = str(folder_for(job["platform"]))
+        if folder != job["out"] and job["status"] != "ask":
+            shutil.rmtree(temp_of(job), ignore_errors=True)
+        job.update(out=folder, custom=bool(SETTINGS["folder"]))
+        start(job_id)
+
+
+def clear_finished():
+    with LOCK:
+        gone = [j for j in JOBS.values() if j["status"] in FINISHED and j["id"] not in PROCS]
+        for j in gone:
+            del JOBS[j["id"]]
+    for j in gone:
+        shutil.rmtree(temp_of(j), ignore_errors=True)
+    save_history()
+
+
+def quit_app():
+    save_history()
+    for proc in list(PROCS.values()):
+        stop(proc)
+    os._exit(0)
+
+
+# ---- opening things ----
 def open_path(p):
     p = str(p)
     if IS_WIN:
         os.startfile(p)  # noqa: S606
-    elif platform.system() == "Darwin":
-        subprocess.Popen(["open", p])
     else:
-        subprocess.Popen(["xdg-open", p])
+        subprocess.Popen(["open" if IS_MAC else "xdg-open", p])
 
 
 def reveal(p):
     p = str(p)
     if IS_WIN:
-        subprocess.Popen(["explorer", "/select,", p])
-    elif platform.system() == "Darwin":
+        subprocess.Popen(f'explorer /select,"{p}"')
+    elif IS_MAC:
         subprocess.Popen(["open", "-R", p])
     else:
         open_path(Path(p).parent)
+
+
+def clean_opts(body):
+    """Only the choices the app knows, whatever the page sends."""
+    pick = lambda key, allowed: body.get(key) if body.get(key) in allowed else allowed[0]  # noqa: E731
+    mode = pick("mode", ("edit", "max", "audio"))
+    opts = {"mode": mode,
+            "quality": pick("quality", ("flac", "mp3", "best") if mode == "audio" else ("best", "2160", "1440", "1080", "720", "480")),
+            "cookies": pick("cookies", ("none", "chrome", "safari", "firefox", "edge", "brave")),
+            "thumbnail": bool(body.get("thumbnail")), "subtitles": bool(body.get("subtitles")), "playlist": bool(body.get("playlist"))}
+    trim = body.get("trim")
+    if trim:
+        a, b = float(trim[0] or 0), float(trim[1]) if trim[1] is not None else None
+        if a < 0 or (b is not None and b <= a):
+            raise ValueError("The end has to be later than the start.")
+        if a or b:
+            opts["trim"] = [a, b]
+    return opts
+
+
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = not IS_WIN   # on Windows this would let two copies share the port
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -458,7 +302,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, body, ctype="application/json"):
-        data = body if isinstance(body, bytes) else body.encode()
+        data = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(body)).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
@@ -466,85 +310,154 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _json(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        return json.loads(self.rfile.read(n) or b"{}")
-
     def _local_only(self):
-        host = (self.headers.get("Host") or "").split(":")[0]
-        return host in ("127.0.0.1", "localhost")
+        return (self.headers.get("Host") or "").split(":")[0] in ("127.0.0.1", "localhost")
 
     def do_GET(self):
         if not self._local_only():
-            return self._send(403, "{}")
+            return self._send(403, {})
         if self.path in ("/", "/index.html"):
-            return self._send(200, (APP_DIR / "ui.html").read_bytes(), "text/html")
+            prefs = json.dumps(SETTINGS["prefs"]).replace("<", "\\u003c")
+            page = (APP_DIR / "ui.html").read_text(encoding="utf-8").replace("/*PREFS*/{}", prefs, 1)
+            return self._send(200, page, "text/html")
         if self.path == "/api/jobs":
-            with JOBS_LOCK:
-                jobs = sorted(JOBS.values(), key=lambda j: j["created"], reverse=True)
-                return self._send(200, json.dumps({"jobs": jobs, "folder": str(DOWNLOAD_DIR),
-                                                   "ffmpeg": bool(FFMPEG_DIR),
-                                                   "version": yt_dlp.version.__version__}))
-        self._send(404, "{}")
+            with LOCK:
+                jobs = [{k: v for k, v in j.items() if k not in ("opts", "files")} | {"trim": j["opts"].get("trim")}
+                        for j in sorted(JOBS.values(), key=lambda j: j["created"], reverse=True)]
+                return self._send(200, {"jobs": jobs, "home": str(DOWNLOAD_DIR), "folder": SETTINGS["folder"],
+                                        "recent": SETTINGS["recent"], "ffmpeg": bool(FFMPEG_DIR), "update": UPDATE, "refreshing": REFRESHING})
+        return self._send(404, {})
 
     def do_POST(self):
-        if not self._local_only() or self.headers.get("Origin", "").split("://")[-1].split(":")[0] not in ("", "127.0.0.1", "localhost"):
-            return self._send(403, "{}")
-        body = self._json()
-        if self.path == "/api/download":
-            urls = [u.strip() for u in body.get("urls", []) if u.strip().startswith("http")]
-            if not urls:
-                return self._send(400, json.dumps({"error": "No valid link found."}))
-            ids = [start_job(u, body) for u in urls]
-            return self._send(200, json.dumps({"ids": ids}))
-        if self.path == "/api/open-folder":
-            DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-            open_path(DOWNLOAD_DIR)
-            return self._send(200, "{}")
-        if self.path == "/api/reveal":
-            job = JOBS.get(body.get("id"))
-            files = [f for f in (job or {}).get("files", []) if os.path.exists(f)]
-            if files:
-                reveal(files[-1])
-            else:
-                open_path(DOWNLOAD_DIR / (job or {}).get("platform", ""))
-            return self._send(200, "{}")
-        if self.path == "/api/restart":
-            def again():
-                time.sleep(0.4)
-                bundle = APP_DIR.parents[1].parent  # .../Video Downloader.app
-                if "--window" in sys.argv and platform.system() == "Darwin" and bundle.suffix == ".app":
-                    # a fresh launch through macOS; replacing the running process breaks the native window
-                    subprocess.Popen(["/bin/sh", "-c", f'sleep 1; open -n "{bundle}"'], start_new_session=True)
-                    os._exit(0)
-                os.execv(sys.executable, [sys.executable, "-u", str(APP_DIR / "app.py")] + sys.argv[1:])
-            threading.Thread(target=again, daemon=True).start()
-            return self._send(200, "{}")
-        if self.path == "/api/version":
-            return self._send(200, json.dumps({"app": APP_VERSION, "yt_dlp": yt_dlp.version.__version__}))
-        if self.path == "/api/clear":
-            with JOBS_LOCK:
-                for k in [k for k, j in JOBS.items() if j["status"] in ("done", "error")]:
-                    del JOBS[k]
-            return self._send(200, "{}")
-        self._send(404, "{}")
+        origin = self.headers.get("Origin", "").split("://")[-1].split(":")[0]
+        if not self._local_only() or origin not in ("", "127.0.0.1", "localhost"):
+            return self._send(403, {})
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        action = getattr(self, "api_" + self.path.removeprefix("/api/").replace("-", "_"), None)
+        if not self.path.startswith("/api/") or not action:
+            return self._send(404, {})
+        return self._send(*(action(body) or (200, {})))
+
+    def api_download(self, body):
+        urls = list(dict.fromkeys(u.strip() for u in body.get("urls", []) if re.match(r"https?://", u.strip(), re.I)))
+        if not urls:
+            return 400, {"error": "No valid link found."}
+        try:
+            opts = clean_opts(body)
+        except (ValueError, TypeError, IndexError) as e:
+            return 400, {"error": str(e)}
+        ids = [add_job(u, dict(opts)) for u in urls]
+        save_history()
+        return 200, {"ids": ids}
+
+    def api_cancel(self, body):
+        cancel(body.get("id"))
+
+    def api_retry(self, body):
+        retry(body.get("id"), body)
+
+    def api_clear(self, _):
+        clear_finished()
+
+    def api_prefs(self, body):
+        SETTINGS["prefs"].update({str(k)[:30]: str(v)[:60] for k, v in list(body.items())[:20]})
+        save("settings.json", SETTINGS)
+
+    def api_folder(self, body):
+        """Files only ever go to the app's folder, one used before, or one picked in the system's own dialog."""
+        if body.get("pick"):
+            try:
+                path = pick_folder()
+            except Exception as e:  # noqa: BLE001
+                print("folder dialog:", e)
+                return 200, {"error": "The folder window couldn't open. Close and reopen the app, then try again."}
+            if path:
+                set_folder(path)
+        elif body.get("path") in SETTINGS["recent"]:
+            set_folder(body["path"])
+        else:
+            set_folder(None)
+        return 200, {}
+
+    def api_open_folder(self, _):
+        folder = Path(SETTINGS["folder"]) if SETTINGS["folder"] else DOWNLOAD_DIR
+        if folder == DOWNLOAD_DIR:
+            folder.mkdir(parents=True, exist_ok=True)
+        if not folder.is_dir():
+            return 200, {"error": f"{folder} isn't there right now."}
+        open_path(folder)
+        return 200, {}
+
+    def api_reveal(self, body):
+        files = [f for f in JOBS.get(body.get("id"), {}).get("files", []) if os.path.exists(f)]
+        if not files:
+            return 200, {"error": "That file was moved or deleted."}
+        reveal(files[0])
+        return 200, {}
+
+    def api_open_update(self, _):
+        webbrowser.open(WEBSITE)
+
+    def api_version(self, _):
+        return 200, {"app": APP_VERSION}
 
 
-def background_update():
-    """Keep yt-dlp fresh (sites change often). Runs at most once a day; applies on next launch."""
+# ---- staying up to date ----
+def newer(a, b):
+    nums = lambda v: [int(n) for n in re.findall(r"\d+", v)]  # noqa: E731
+    return nums(a) > nums(b)
+
+
+def check_app_update():
+    """Ask GitHub once a day whether there is a newer version of the app, and only say so."""
+    global UPDATE
+    seen = load("update.json", {})
+    if time.time() - seen.get("checked", 0) > 86400:
+        try:
+            context = ssl.create_default_context()
+            try:
+                import certifi
+                context.load_verify_locations(certifi.where())   # the bundled Python has no certificates of its own on a Mac
+            except ImportError:
+                pass
+            req = urllib.request.Request(RELEASES, headers={"User-Agent": "video-downloader", "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=15, context=context) as r:
+                tag = json.load(r)["tag_name"].lstrip("v")
+            seen = {"checked": time.time(), "version": tag if re.fullmatch(r"\d+(\.\d+){0,3}", tag) else ""}
+            save("update.json", seen)
+        except Exception as e:  # noqa: BLE001
+            print("version check:", e)
+    if newer(seen.get("version", ""), APP_VERSION):
+        UPDATE = seen["version"]
+
+
+def update_engine():
+    """Keep yt-dlp fresh (sites change often). Runs at most once a day, never in the middle of a download."""
     uv = os.environ.get("VD_UV")
-    stamp = Path(os.environ.get("VD_SUPPORT", APP_DIR)) / ".last-update"
+    stamp = SUPPORT / ".last-update"
+    if not uv or (stamp.exists() and time.time() - stamp.stat().st_mtime < 86400):
+        return
     try:
-        if not uv or (stamp.exists() and time.time() - stamp.stat().st_mtime < 86400):
-            return
         r = subprocess.run([uv, "pip", "install", "-q", "-U", "--python", sys.executable, "yt-dlp[default]", "deno", "gallery-dl"],
-                           capture_output=True, text=True, timeout=600)
+                           capture_output=True, text=True, timeout=600, **NO_WINDOW)
         if r.returncode == 0:
             stamp.touch()
         else:
             print("update failed:", r.stderr[-500:])
     except Exception as e:  # noqa: BLE001
         print("update error:", e)
+
+
+def housekeeping():
+    global REFRESHING
+    threading.Thread(target=check_app_update, daemon=True).start()
+    engine = threading.Thread(target=update_engine, daemon=True)
+    REFRESHING = True
+    engine.start()
+    engine.join(120)   # a slow connection must not hold the downloads back for longer than this
+    REFRESHING = False
+    for _ in range(AT_ONCE):   # started after the engine is up to date
+        threading.Thread(target=worker, daemon=True).start()
 
 
 def set_mac_identity():
@@ -571,39 +484,44 @@ class WindowApi:
             return ""
 
 
+FFMPEG_DIR = find_ffmpeg()
+
+
 def main():
+    global WINDOW
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    threading.Thread(target=background_update, daemon=True).start()
-    window_mode = "--window" in sys.argv
     webview = None
-    if window_mode:
+    if "--window" in sys.argv:
         try:
             import webview  # pywebview
         except Exception as e:  # noqa: BLE001
             print("pywebview unavailable, using browser:", e)
             webview = None
-    port = 0 if webview else PORT
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        server = Server(("127.0.0.1", 0 if webview else PORT), Handler)
     except OSError:
         print(f"Already running -> opening http://127.0.0.1:{PORT}")
         webbrowser.open(f"http://127.0.0.1:{PORT}")
         return
+    load_history()
+    threading.Thread(target=housekeeping, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
-    print(f"Video Downloader running -> {url}  |  saving to {DOWNLOAD_DIR}")
+    print(f"Video Downloader {APP_VERSION} running -> {url}  |  saving to {DOWNLOAD_DIR}")
     if webview:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         set_mac_identity()
-        webview.create_window("Video Downloader", url, width=960, height=840, min_size=(720, 620),
-                              background_color="#0d0f12", js_api=WindowApi(), text_select=True)
+        WINDOW = webview.create_window("Video Downloader", url, width=960, height=840, min_size=(720, 620),
+                                       background_color="#0d0f12", js_api=WindowApi(), text_select=True)
         webview.start()
-        os._exit(0)
+        quit_app()
     if not os.environ.get("VD_NO_BROWSER"):
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    signal.signal(signal.SIGTERM, lambda *_: quit_app())
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    quit_app()
 
 
 if __name__ == "__main__":

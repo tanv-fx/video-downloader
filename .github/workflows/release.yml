@@ -17,7 +17,11 @@ env:
   UV_VERSION: "0.13.8"
 
 jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
   release:
+    needs: check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

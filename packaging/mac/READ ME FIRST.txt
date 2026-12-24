@@ -42,6 +42,10 @@ HOW TO USE
 4. Press Download. When it finishes, press "Show in Finder".
 
 Your files go to:  Movies > Video Downloader  (one folder for each site)
+To save only a piece of a video, turn on "Only a part" and type the start and
+end, like 0:40 and 0:55.
+To save into your own project folder, open the "Save to" menu and press
+"Choose a folder".
 Press "Help" at the top of the app for quick tips.
 
 
@@ -147,6 +151,9 @@ SoundCloud সহ প্রায় ১০০০ সাইট থেকে ভ�
 ৪. Download চাপো। শেষ হলে "Show in Finder" চাপো।
 
 ফাইল যায়:  Movies > Video Downloader  (প্রতি সাইটের আলাদা ফোল্ডার)
+ভিডিওর শুধু একটা অংশ নামাতে "Only a part" চালু করে শুরু আর শেষের সময় লেখো,
+যেমন 0:40 আর 0:55।
+নিজের প্রজেক্ট ফোল্ডারে সেভ করতে "Save to" মেনু থেকে "Choose a folder" চাপো।
 অ্যাপের উপরে "Help" চাপলে ছোট টিপস পাবে।
 
 প্রাইভেট পোস্ট, Instagram, বয়স-সীমিত ভিডিও

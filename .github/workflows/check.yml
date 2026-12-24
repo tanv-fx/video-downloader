@@ -1,0 +1,61 @@
+name: Check on clean computers
+
+# Builds both downloads, then installs and uses them on a new Mac and a new Windows computer.
+on:
+  push:
+    branches: [next]
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.13.8"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch uv for Mac (Apple Silicon and Intel) and Windows
+        run: |
+          mkdir -p wheels
+          for p in macosx_11_0_arm64 macosx_10_12_x86_64 win_amd64; do
+            pip download "uv==${UV_VERSION}" --no-deps --only-binary=:all: --platform $p -d wheels
+          done
+      - run: python3 packaging/build.py wheels dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downloads
+          path: dist/*.zip
+
+  use:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, zip: Video-Downloader-by-Tanvir-Windows.zip }
+          - { os: macos-latest, zip: Video-Downloader-by-Tanvir-Mac.zip }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: downloads
+      - name: Unzip, start and use the app
+        shell: bash
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          mkdir "unzipped app"
+          if [ "$RUNNER_OS" = Windows ]; then
+            powershell -Command "Expand-Archive -Path '${{ matrix.zip }}' -DestinationPath 'unzipped app'"
+          else
+            unzip -q "${{ matrix.zip }}" -d "unzipped app"
+          fi
+          python tests/smoke.py "unzipped app"

@@ -84,9 +84,17 @@ select option{background:#101014;color:#fff}
 .tog input:checked~.sw::after{transform:translate3d(12px,0,0);background:var(--white)}
 .tog input:checked~span:last-child,.tog:hover{color:var(--white)}
 .tog input:focus-visible~.sw{outline:2px solid var(--blue);outline-offset:3px}
+.trim{display:none;align-items:center;gap:10px;margin-top:16px;font-size:13.5px;color:var(--dim)}
+.trim.open{display:flex;animation:in .3s var(--ease) both}
+.trim input{width:92px;height:42px;padding:0 14px;border:0;border-radius:14px;background:var(--fill);box-shadow:inset 0 0 0 1px var(--line);
+  color:var(--white);font:500 14px/1 "Mona",sans-serif;font-variant-numeric:tabular-nums;outline-offset:2px}
+.trim input::placeholder{color:var(--faint)}
+.trim input.bad{box-shadow:inset 0 0 0 1px var(--fail)}
+.trim .len{color:var(--faint);margin-left:4px}
+#folder{height:54px;max-width:250px;padding:0 38px 0 22px;border-radius:999px;font-size:14.5px;text-overflow:ellipsis;background-position:right 18px center}
 #modeHint{margin-top:18px;max-width:64ch;color:var(--faint);font-size:13px;min-height:39px}
 
-.actions{display:flex;align-items:center;gap:16px;margin-top:22px}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:16px;margin-top:22px}
 #go{position:relative;height:54px;min-width:230px;padding:0 34px;border:0;border-radius:999px;cursor:pointer;
   font-size:16px;font-weight:640;font-stretch:108%;color:var(--white);
   background:linear-gradient(100deg,var(--indigo),var(--blue));box-shadow:0 10px 36px -10px rgba(80,80,255,.85),inset 0 1px 0 rgba(255,255,255,.3);
@@ -96,7 +104,6 @@ select option{background:#101014;color:#fff}
 #go:disabled{opacity:.6;cursor:default;transform:none}
 #paste{height:54px;padding:0 24px;border:0;border-radius:999px;background:none;box-shadow:inset 0 0 0 1px var(--line);font-size:14.5px;font-weight:520;cursor:pointer;transition:background-color .2s}
 #paste:hover{background:var(--fill)}
-.keys{color:var(--faint);font-size:12.5px;margin-left:4px}
 
 /* Queue: rows on a timeline. Progress moves by transform only. */
 .queue{margin-top:58px}
@@ -117,13 +124,18 @@ select option{background:#101014;color:#fff}
 .reveal{height:36px;padding:0 16px;border:0;border-radius:999px;background:var(--white);color:var(--black);font-size:13px;font-weight:600;cursor:pointer;transition:transform .2s var(--ease)}
 .reveal:hover{transform:translate3d(0,-1px,0)}
 .tick{width:22px;height:22px;margin-right:12px;fill:none;stroke:var(--blue);stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:24;stroke-dashoffset:24}
-.pct,.state,.reveal,.tick{display:none}
-.job[data-status=downloading]:not(.ind) .pct{display:block}
-.job.ind .state,.job[data-status=error] .state{display:block}
+.act{background:none;border:0;padding:8px 0;margin-left:18px;color:var(--dim);font-size:13.5px;font-weight:500;cursor:pointer;transition:color .2s}
+.act:hover{color:var(--white)}
+.again{height:36px;padding:0 16px;border:0;border-radius:999px;background:none;box-shadow:inset 0 0 0 1px rgba(255,255,255,.3);font-size:13px;font-weight:600;cursor:pointer;transition:background-color .2s}
+.again:hover{background:var(--fill)}
+.pct,.state,.reveal,.tick,.act,.again{display:none}
+.job[data-status=queued] .act,.job[data-status=starting] .act,.job[data-status=downloading] .act,.job[data-status=processing] .act,.job[data-status=converting] .act{display:block}
+.job[data-status=error] .again,.job[data-status=cancelled] .again,.job[data-status=ask] .again{display:block}
+.job[data-status=downloading]:not(.ind) .pct,.job[data-status=converting] .pct{display:block}
+.job.ind .state{display:block}
 .job[data-status=done] .reveal,.job[data-status=done] .tick{display:block}
 .job[data-status=done] .tick{animation:draw .45s .1s var(--ease) forwards}
 @keyframes draw{to{stroke-dashoffset:0}}
-.job[data-status=error] .state{color:var(--fail)}
 
 .tl{grid-column:1/-1;position:relative;height:16px;margin-top:16px;overflow:hidden;
   background:repeating-linear-gradient(90deg,var(--line) 0 1px,transparent 1px 2.5%) left bottom/100% 5px no-repeat}
@@ -139,9 +151,14 @@ select option{background:#101014;color:#fff}
 @keyframes scan{from{transform:translate3d(-100%,0,0)}to{transform:translate3d(360%,0,0)}}
 .job[data-status=done] .head{opacity:0;transition:opacity .3s}
 .job[data-status=done] .fillbar{opacity:.5;transition:opacity .6s .2s}
-.job[data-status=error] .tl{display:none}
+.job[data-status=error] .tl,.job[data-status=cancelled] .tl,.job[data-status=ask] .tl{display:none}
+.job[data-status=cancelled] .jtitle{color:var(--dim)}
+.job[data-status=error] .st{color:var(--fail)}
 .jerr{grid-column:1/-1;margin-top:10px;font-size:13.5px;line-height:1.5;color:rgba(255,255,255,.82);max-width:70ch;word-break:break-word}
 .jerr:empty{display:none}
+.job[data-status=done] .jerr{color:var(--dim)}
+#newver{color:var(--white)}
+#newver[hidden]{display:none}
 
 .toprt{display:flex;align-items:center;gap:24px}
 .quiet[aria-expanded=true]{color:var(--white)}
@@ -156,7 +173,7 @@ select option{background:#101014;color:#fff}
 @media (max-width:700px){.help dl{grid-template-columns:1fr}.help dt{padding-bottom:2px;border-bottom:0}.help dd{padding-top:0}}
 footer{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;margin-top:44px;font-size:12.5px;color:var(--faint)}
 footer b{font-weight:560;color:var(--dim)}
-@media (max-width:700px){.wrap{padding:24px 24px 36px}.ghost{font-size:36px}.field{min-height:60px}.stage{margin-top:38px}.keys{display:none}.jside{min-width:96px}.pct{font-size:30px}}
+@media (max-width:700px){.wrap{padding:24px 24px 36px}.ghost{font-size:36px}.field{min-height:60px}.stage{margin-top:38px}.jside{min-width:96px}.pct{font-size:30px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -171,6 +188,7 @@ footer b{font-weight:560;color:var(--dim)}
       <span>Video Downloader</span>
     </div>
     <div class="toprt">
+      <button class="quiet" id="newver" hidden></button>
       <button class="quiet" id="helpBtn" aria-expanded="false" aria-controls="help">Help</button>
       <button class="quiet" id="openFolder">Open downloads folder</button>
     </div>
@@ -183,10 +201,12 @@ footer b{font-weight:560;color:var(--dim)}
       <dd>Instagram almost always needs a browser login, even for public posts.</dd>
       <dt>FLAC, MP3 or Original</dt>
       <dd>Most sites send compressed audio, so FLAC is larger but not better. <b>Original M4A</b> is the site's own audio file, untouched, and plays everywhere.</dd>
+      <dt>Only part of a video</dt>
+      <dd>Turn on <b>Only a part</b> and type the start and end, like 0:40 and 0:55. The clip is cut exactly there and saved as H.264, so it goes straight on your timeline.</dd>
       <dt>When a download fails</dt>
-      <dd>The line under it says what to do. Most problems go away if you wait a few minutes, choose a browser login, or close and reopen the app. It updates itself every day.</dd>
+      <dd>The line under it says what to do. Then press <b>Try again</b>. It uses the browser login chosen in the menu at that moment.</dd>
       <dt>Where files go</dt>
-      <dd id="whereFiles">Into your Video Downloader folder, sorted by site.</dd>
+      <dd>Into the folder under <b>Save to</b>. The Video Downloader folder is sorted by site. A project folder you choose gets the files directly.</dd>
       <dt>Fair use</dt>
       <dd>Save what you made, own or have permission to use. Re-uploading other people's work can get your account a copyright strike.</dd>
     </dl>
@@ -222,13 +242,19 @@ footer b{font-weight:560;color:var(--dim)}
       <label class="tog"><input type="checkbox" id="thumbnail"><span class="sw"></span><span>Thumbnail</span></label>
       <label class="tog"><input type="checkbox" id="subtitles"><span class="sw"></span><span>Subtitles</span></label>
       <label class="tog"><input type="checkbox" id="playlist"><span class="sw"></span><span>Whole playlist or board</span></label>
+      <label class="tog"><input type="checkbox" id="part"><span class="sw"></span><span>Only a part</span></label>
+    </div>
+    <div class="trim" id="trim">
+      <span>From</span><input id="from" placeholder="0:40" inputmode="numeric" autocomplete="off" aria-label="Start time">
+      <span>to</span><input id="to" placeholder="0:55" inputmode="numeric" autocomplete="off" aria-label="End time">
+      <span class="len" id="len"></span>
     </div>
     <p id="modeHint"></p>
 
     <div class="actions">
       <button id="go">Download</button>
       <button id="paste">Paste from clipboard</button>
-      <span class="keys" id="keys"></span>
+      <select id="folder" aria-label="Save to"></select>
     </div>
   </section>
 
@@ -243,7 +269,11 @@ footer b{font-weight:560;color:var(--dim)}
 
 <script>
 const $ = s => document.querySelector(s);
-const store = {get(k){try{return localStorage.getItem('vd_'+k)}catch(e){return null}}, set(k,v){try{localStorage.setItem('vd_'+k,v)}catch(e){}}};
+const PREFS = /*PREFS*/{};   // the app fills this in, so choices survive closing it
+const store = {
+  get(k){ if (k in PREFS) return PREFS[k]; try{return localStorage.getItem('vd_'+k)}catch(e){return null} },
+  set(k,v){ PREFS[k] = v; post('/api/prefs', {[k]:v}).catch(() => {}); }
+};
 const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
 const urls = $('#urls'), field = $('#field');
 const post = (p, b={}) => fetch(p, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(b)}).then(r => r.json());
@@ -281,8 +311,8 @@ const QUALITY = {
   audio: [['flac','FLAC, lossless'],['mp3','MP3, 320 kbps'],['best','Original M4A, no conversion']]
 };
 const HINTS = {
-  edit: 'H.264 video with AAC audio, opens in Premiere Pro, After Effects and CapCut without converting. YouTube tops out at 1080p in this format. Photo links are saved as the original images.',
-  max: 'The highest resolution the site has, up to 4K or 8K. YouTube sends these as VP9 or AV1, which Premiere may need converted first. Photo links are saved as the original images.',
+  edit: 'H.264 video with AAC audio, opens in Premiere Pro, After Effects and CapCut. If a site has no H.264, the app converts it for you. YouTube tops out at 1080p in this format. Photo links are saved as the original images.',
+  max: 'The highest resolution the site has, up to 4K or 8K. YouTube sends these as VP9 or AV1, which Premiere may need converted first. A part of a video always comes as H.264. Photo links are saved as the original images.',
   flac: 'FLAC with cover art and track info. It keeps every bit the site sends; YouTube and most sites only send compressed audio, so it will not sound better than Original, only larger.',
   mp3: 'MP3 at 320 kbps with cover art and track info. Plays everywhere.',
   best: "The site's own AAC (M4A) audio, copied without re-encoding, with cover art. Plays everywhere, including Quick Look, Music and Premiere Pro."
@@ -304,21 +334,64 @@ document.querySelectorAll('#mode button').forEach(b => b.onclick = () => setMode
 $('#quality').onchange = e => { store.set('q_' + (mode === 'audio' ? 'audio' : 'video'), e.target.value); hint(); };
 { const s = store.get('cookies'); if (s) $('#cookies').value = s; $('#cookies').onchange = e => store.set('cookies', e.target.value); }
 ['thumbnail','subtitles'].forEach(id => { $('#'+id).checked = store.get(id) === '1'; $('#'+id).onchange = e => store.set(id, e.target.checked ? '1' : '0'); });
-$('#keys').textContent = (isMac ? '⌘' : 'Ctrl') + ' Return also starts it';
+$('#go').title = (isMac ? '⌘' : 'Ctrl') + ' Return also starts it';
 document.querySelectorAll(isMac ? '.win-only' : '.mac-only').forEach(n => n.remove());
 if (!isMac) { const o = document.querySelector('#cookies option[value=safari]'); if (o) o.remove(); if (store.get('cookies') === 'safari') store.set('cookies', 'none'); }
 $('#helpBtn').onclick = () => { const h = $('#help'), open = !h.classList.contains('open'); h.classList.toggle('open', open); $('#helpBtn').setAttribute('aria-expanded', open); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#help').classList.contains('open')) $('#helpBtn').click(); });
+
+/* ---- only a part ---- */
+function seconds(t){   // "40", "0:40", "1:02:03.5"
+  t = t.trim(); if (!t) return null;
+  if (!/^\d+(:\d{1,2}){0,2}([.,]\d+)?$/.test(t)) return NaN;
+  return t.replace(',', '.').split(':').reduce((s, n) => s * 60 + parseFloat(n), 0);
+}
+const span = s => { s = Math.round(s * 100) / 100; const m = Math.floor(s / 60); return m ? `${m} min ${+(s - m * 60).toFixed(2)} s` : s + ' s'; };
+function trimValue(){
+  const a = seconds($('#from').value), b = seconds($('#to').value), bad = [Number.isNaN(a), Number.isNaN(b)];
+  let msg = '';
+  if (bad[0] || bad[1]) msg = 'Write times like 0:40';
+  else if (b !== null && b <= (a || 0)) { bad[1] = true; msg = 'The end has to be later than the start'; }
+  else if (b !== null) msg = span(b - (a || 0));
+  else if (a) msg = 'From there to the end';
+  $('#from').classList.toggle('bad', bad[0]); $('#to').classList.toggle('bad', bad[1]); $('#len').textContent = msg;
+  return bad[0] || bad[1] ? false : (a || b) ? [a || 0, b] : null;
+}
+['#from','#to'].forEach(s => $(s).addEventListener('focus', e => setTimeout(() => e.target.select())));   // typing replaces the old time
+$('#part').onchange = e => { $('#trim').classList.toggle('open', e.target.checked); if (e.target.checked) $('#from').focus(); };
+['#from','#to'].forEach(s => { $(s).addEventListener('input', trimValue); $(s).addEventListener('keydown', e => { if (e.key === 'Enter') go(); }); });
+
+/* ---- where files go ---- */
+let folderKey = '';
+const short = p => p.replace(/^\/Users\/[^/]+/, '~').replace(/^[A-Z]:\\Users\\[^\\]+/i, '~');
+const leaf = p => p.split(/[\\/]/).filter(Boolean).pop() || p;
+function folders(d){
+  const key = JSON.stringify([d.folder, d.recent]); if (key === folderKey) return; folderKey = key;
+  const sel = $('#folder'); sel.replaceChildren();
+  const add = (v, t, title) => { const o = document.createElement('option'); o.value = v; o.textContent = t; if (title) o.title = title; sel.append(o); };
+  add('', 'Save to ' + leaf(d.home), d.home);
+  d.recent.forEach(p => add(p, 'Save to ' + leaf(p), p));
+  add('?', 'Choose a folder\u2026');
+  sel.value = d.folder || ''; sel.title = d.folder || d.home;
+}
+$('#folder').onchange = async e => {
+  const v = e.target.value;
+  const r = await post('/api/folder', v === '?' ? {pick:true} : {path:v}).catch(() => ({}));
+  if (r.error) { notice = r.error; sync(); }
+  folderKey = ''; refresh();
+};
 
 /* ---- start a download ---- */
 async function go(){
   const l = links();
   if (!l.length) { notice = urls.value.trim() ? "That doesn't look like a link. Links start with https://" : 'Paste a link first.'; sync();
     field.classList.remove('nope'); void field.offsetWidth; field.classList.add('nope'); urls.focus(); return; }
+  const trim = $('#part').checked ? trimValue() : null;
+  if (trim === false) { $('#trim .bad').focus(); return; }
   $('#go').disabled = true;
   let r = {};
   try { r = await post('/api/download', {urls:l, mode, quality:$('#quality').value, cookies:$('#cookies').value,
-    thumbnail:$('#thumbnail').checked, subtitles:$('#subtitles').checked, playlist:$('#playlist').checked}); }
+    thumbnail:$('#thumbnail').checked, subtitles:$('#subtitles').checked, playlist:$('#playlist').checked, trim}); }
   catch(e) { r = {error:"Couldn't reach the app. Close it and open it again."}; }
   $('#go').disabled = false;
   if (r.error) notice = r.error; else { urls.value = ''; notice = ''; grow(); }
@@ -326,22 +399,31 @@ async function go(){
 }
 $('#go').onclick = go;
 urls.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go(); } });
-$('#openFolder').onclick = () => post('/api/open-folder');
+const say = r => { if (r.error) { notice = r.error; sync(); scrollTo({top:0, behavior:'smooth'}); } };
+$('#openFolder').onclick = () => post('/api/open-folder').then(say);
+$('#newver').onclick = () => post('/api/open-update');
 $('#clear').onclick = () => post('/api/clear').then(refresh);
 
 /* ---- queue ---- */
 const fmtSpeed = b => !b ? '' : b > 1048576 ? (b/1048576).toFixed(1) + ' MB/s' : Math.round(b/1024) + ' KB/s';
 const fmtEta = s => s == null ? '' : s >= 60 ? Math.floor(s/60) + ' min ' + (s%60) + ' s left' : s + ' s left';
-const STATE = {queued:'Waiting', starting:'Reading the link', downloading:'Saving', processing:'Finishing the file', error:"Didn't download"};
+const STATE = {queued:'Waiting', starting:'Reading the link', downloading:'Saving', processing:'Finishing the file', converting:'Converting to H.264'};
+const ENDED = {error:"Didn't download", cancelled:'Cancelled'};
+const OVER = ['done','error','cancelled','ask'];
 const MODE = {edit:'Editing MP4', max:'Max quality', audio:'Audio', photo:'Photos'};
+const stamp = s => { const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = +(s%60).toFixed(2); return (h ? h + ':' + String(m).padStart(2,'0') : m) + ':' + (x < 10 ? '0' : '') + x; };
+const asking = j => j.kind === 'board' || j.kind === 'profile' ? `This link is a whole ${j.kind}, not one post. Save everything in it?`
+  : `This link is a list${j.count ? ' of ' + j.count + ' videos' : ' with many videos'}, not one video. Save everything in it?`;
 const rows = new Map();
 function rowFor(j){
   let r = rows.get(j.id); if (r) return r;
   const el = document.createElement('article'); el.className = 'job enter';
-  el.innerHTML = `<div><div class="jtitle"></div><div class="jmeta"><span class="plat"></span><span class="fmt"></span><span class="spd"></span><span class="eta"></span><span class="item"></span></div></div>
-    <div class="jside"><div class="pct"><b>0</b><i>%</i></div><div class="state"></div><svg class="tick" viewBox="0 0 24 24"><path d="m4.5 12.5 5 5 10-11"/></svg><button class="reveal">${isMac ? 'Show in Finder' : 'Show file'}</button></div>
+  el.innerHTML = `<div><div class="jtitle"></div><div class="jmeta"><span class="st"></span><span class="plat"></span><span class="fmt"></span><span class="spd"></span><span class="eta"></span><span class="item"></span></div></div>
+    <div class="jside"><div class="pct"><b>0</b><i>%</i></div><div class="state"></div><svg class="tick" viewBox="0 0 24 24"><path d="m4.5 12.5 5 5 10-11"/></svg><button class="reveal">${isMac ? 'Show in Finder' : 'Show file'}</button><button class="again">Try again</button><button class="act">Cancel</button></div>
     <div class="tl"><div class="fillbar"></div><div class="headw"><div class="head"></div></div><div class="scan"></div></div><div class="jerr"></div>`;
-  el.querySelector('.reveal').onclick = () => post('/api/reveal', {id:j.id});
+  el.querySelector('.reveal').onclick = () => post('/api/reveal', {id:j.id}).then(say);
+  el.querySelector('.act').onclick = () => post('/api/cancel', {id:j.id}).then(refresh);
+  el.querySelector('.again').onclick = () => post('/api/retry', {id:j.id, cookies:$('#cookies').value, playlist:el.dataset.status === 'ask'}).then(refresh);
   const q = s => el.querySelector(s);
   r = {el, cur:0, target:0, shown:-1, text:{}, fill:q('.fillbar'), headw:q('.headw'), num:q('.pct b'), q};
   rows.set(j.id, r); return r;
@@ -356,19 +438,21 @@ function render(d){
     const r = rowFor(j), el = r.el;
     if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
     const ind = j.status === 'queued' || j.status === 'starting' || j.status === 'processing' || (j.status === 'downloading' && j.percent == null);
-    if (j.status !== 'done' && j.status !== 'error') busy = true;
+    if (!OVER.includes(j.status)) busy = true;
     if (el.dataset.status !== j.status) el.dataset.status = j.status;
     el.classList.toggle('ind', ind);
     el.classList.toggle('raw', /^https?:\/\//i.test(j.title || ''));
     const live = j.status === 'downloading';
+    setText(r, '.st', ENDED[j.status] || (j.status === 'converting' ? STATE.converting : ''));
+    setText(r, '.again', j.status === 'ask' ? (j.count ? `Save all ${j.count}` : 'Save them all') : 'Try again');
     setText(r, '.jtitle', j.title || j.url);
     setText(r, '.plat', j.platform || '');
-    setText(r, '.fmt', j.label || MODE[j.mode] || '');
+    setText(r, '.fmt', (j.label || MODE[j.mode] || '') + (j.trim && j.mode !== 'photo' ? ', ' + stamp(j.trim[0]) + ' to ' + (j.trim[1] == null ? 'the end' : stamp(j.trim[1])) : ''));
     setText(r, '.spd', live ? fmtSpeed(j.speed) : '');
     setText(r, '.eta', live ? fmtEta(j.eta) : '');
-    setText(r, '.item', j.status !== 'error' ? (j.item || '') : '');
-    setText(r, '.state', STATE[j.status] || '');
-    setText(r, '.jerr', j.error || '');
+    setText(r, '.item', OVER.includes(j.status) ? '' : (j.item || ''));
+    setText(r, '.state', j.status === 'queued' && d.refreshing ? 'Updating the engine first' : STATE[j.status] || '');
+    setText(r, '.jerr', j.status === 'ask' ? asking(j) : j.error || (j.status === 'done' && j.note) || '');
     r.target = j.status === 'done' ? 100 : (j.percent || 0);
   });
   document.body.classList.toggle('busy', busy);
@@ -395,9 +479,10 @@ function tween(){
 let lastFoot = '';
 async function refresh(){
   let d; try { d = await fetch('/api/jobs').then(r => r.json()); } catch(e) { return; }
-  const folder = d.folder.replace(/^\/Users\/[^/]+/, '~').replace(/^[A-Z]:\\Users\\[^\\]+/i, '~');
-  const foot = 'Saving to ' + folder + (d.ffmpeg ? '' : '   ffmpeg is missing, so some formats will fail');
-  if (foot !== lastFoot) { lastFoot = foot; $('#foot').textContent = foot; $('#whereFiles').textContent = 'Into ' + folder + ', in a folder for each site. Open downloads folder, at the top, takes you there.'; }
+  folders(d);
+  $('#newver').hidden = !d.update; if (d.update) $('#newver').textContent = `Get version ${d.update}`;
+  const foot = 'Saving to ' + short(d.folder || d.home) + (d.ffmpeg ? '' : '   ffmpeg is missing, so some formats will fail');
+  if (foot !== lastFoot) { lastFoot = foot; $('#foot').textContent = foot; }
   render(d);
 }
 
