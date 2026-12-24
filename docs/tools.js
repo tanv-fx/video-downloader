@@ -17,8 +17,8 @@ const TOOLS = [
     icon: 'icon.png',
     works: 'Mac and Windows',
     links: [
-      { label: 'Download for Mac', url: 'https://github.com/tanvirr0071/video-downloader/releases/latest/download/Video-Downloader-by-Tanvir-Mac.zip' },
-      { label: 'Download for Windows', url: 'https://github.com/tanvirr0071/video-downloader/releases/latest/download/Video-Downloader-by-Tanvir-Windows.zip' }
+      { label: 'Download for Mac', url: 'https://github.com/tanv-fx/video-downloader/releases/latest/download/Video-Downloader-by-Tanvir-Mac.zip' },
+      { label: 'Download for Windows', url: 'https://github.com/tanv-fx/video-downloader/releases/latest/download/Video-Downloader-by-Tanvir-Windows.zip' }
     ],
     page: '#formats'
   }
