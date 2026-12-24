@@ -4,6 +4,7 @@
 
 Everything is downloaded from a small server on this machine, so the result doesn't depend on any website.
 """
+import contextlib
 import functools
 import http.server
 import json
@@ -90,10 +91,11 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 
     def copyfile(self, src, dst):
         slow = "slow" in self.path
-        while data := src.read(65536):
-            dst.write(data)
-            if slow:
-                time.sleep(.3)
+        with contextlib.suppress(ConnectionError):   # a cancelled download hangs up on us
+            while data := src.read(65536):
+                dst.write(data)
+                if slow:
+                    time.sleep(.3)
 
 
 def info(path):
