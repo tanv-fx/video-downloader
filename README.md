@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/tanv-fx/video-downloader/releases/latest/download/Video-Downloader-by-Tanvir-Mac.zip"><b>Download for Mac</b></a> ·
   <a href="https://github.com/tanv-fx/video-downloader/releases/latest/download/Video-Downloader-by-Tanvir-Windows.zip"><b>Download for Windows</b></a> ·
-  <a href="https://tanv-fx.github.io/video-downloader/">Website</a>
+  <a href="https://tanv-fx.github.io/">Website</a>
 </p>
 
 ---
